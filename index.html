@@ -1,0 +1,652 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <title>Gesture Detection Calculator</title>
+
+    <!-- TensorFlow.js -->
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@latest/dist/tf.min.js"></script>
+
+    <!-- Teachable Machine Image Library -->
+    <script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@latest/dist/teachablemachine-image.min.js"></script>
+
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 0;
+            padding: 30px 15px;
+            font-family: Arial, sans-serif;
+            background: #eef2ff;
+            color: #1e293b;
+            text-align: center;
+        }
+
+        .container {
+            max-width: 750px;
+            margin: auto;
+            background: white;
+            padding: 25px;
+            border-radius: 18px;
+            box-shadow: 0 8px 25px rgba(0,0,0,0.08);
+        }
+
+        h1 {
+            color: #3730a3;
+            margin-bottom: 8px;
+        }
+
+        .subtitle {
+            color: #64748b;
+            margin-bottom: 25px;
+        }
+
+        .display-box {
+            background: #1e293b;
+            color: white;
+            padding: 20px;
+            border-radius: 12px;
+            margin: 20px 0;
+            text-align: right;
+            overflow-wrap: anywhere;
+        }
+
+        #expression {
+            color: #cbd5e1;
+            font-size: 18px;
+            min-height: 25px;
+        }
+
+        #result {
+            font-size: 38px;
+            font-weight: bold;
+            min-height: 48px;
+        }
+
+        .controls {
+            display: flex;
+            justify-content: center;
+            flex-wrap: wrap;
+            gap: 10px;
+            margin: 20px 0;
+        }
+
+        button {
+            border: none;
+            border-radius: 8px;
+            padding: 12px 22px;
+            font-size: 15px;
+            font-weight: bold;
+            cursor: pointer;
+            background: #4f46e5;
+            color: white;
+        }
+
+        button:hover {
+            opacity: 0.85;
+        }
+
+        .clear-btn {
+            background: #eab308;
+            color: #1e293b;
+        }
+
+        .reset-btn {
+            background: #dc2626;
+        }
+
+        .camera-section {
+            margin-top: 25px;
+        }
+
+        #webcam-container canvas {
+            width: 300px;
+            max-width: 100%;
+            border-radius: 12px;
+            border: 3px solid #c7d2fe;
+        }
+
+        #status {
+            margin: 15px 0;
+            font-weight: bold;
+            color: #4f46e5;
+        }
+
+        #detected {
+            font-size: 18px;
+            font-weight: bold;
+        }
+
+        #label-container {
+            margin-top: 20px;
+            text-align: left;
+        }
+
+        .prediction-row {
+            display: flex;
+            justify-content: space-between;
+            padding: 7px;
+            margin: 5px 0;
+            background: #f1f5f9;
+            border-radius: 5px;
+        }
+
+        .instructions {
+            margin-top: 25px;
+            padding: 15px;
+            background: #eef2ff;
+            border-radius: 10px;
+            text-align: left;
+            line-height: 1.7;
+        }
+    </style>
+</head>
+
+<body>
+
+<div class="container">
+
+    <h1>Gesture Detection Calculator</h1>
+    <p class="subtitle">
+        Perform hand gestures to calculate in real time
+    </p>
+
+    <!-- Calculator display -->
+    <div class="display-box">
+        <div id="expression"></div>
+        <div id="result">0</div>
+    </div>
+
+    <!-- Buttons -->
+    <div class="controls">
+        <button id="start-btn" onclick="init()">Start Camera</button>
+        <button class="clear-btn" onclick="clearCalculator()">Clear</button>
+        <button class="reset-btn" onclick="resetCalculator()">Reset</button>
+    </div>
+
+    <!-- Recognition status -->
+    <p id="status">Click Start Camera to begin.</p>
+    <p id="detected">Detected Gesture: None</p>
+
+    <!-- Webcam -->
+    <div class="camera-section">
+        <h3>Live Camera</h3>
+        <div id="webcam-container"></div>
+    </div>
+
+    <!-- Model predictions -->
+    <div>
+        <h3>Gesture Predictions</h3>
+        <div id="label-container"></div>
+    </div>
+
+    <div class="instructions">
+        <h3>How to use</h3>
+        <p>1. Click Start Camera.</p>
+        <p>2. Show a number gesture.</p>
+        <p>3. Show an operator gesture (+, -, ×).</p>
+        <p>4. Show the second number.</p>
+        <p>5. Show the equals gesture (=) to calculate.</p>
+        <p>6. Briefly remove your hand from the camera before repeating the same gesture.</p>
+        <p>Use Clear to clear the current calculation and Reset to start over.</p>
+    </div>
+
+</div>
+
+<script>
+
+    // -----------------------------------
+    // 1. MODEL CONFIGURATION
+    // -----------------------------------
+
+    const URL = "https://teachablemachine.withgoogle.com/models/u_6vGoyyH/";
+
+    let model;
+    let webcam;
+    let maxPredictions;
+    let isRunning = false;
+    let isStarting = false;
+
+    const CONFIDENCE_THRESHOLD = 0.85;
+    const REQUIRED_STABLE_FRAMES = 5;
+    const REQUIRED_RELEASE_FRAMES = 12;
+
+    // -----------------------------------
+    // 2. CALCULATOR VARIABLES
+    // -----------------------------------
+
+    let currentInput = "0";
+    let firstNumber = null;
+    let operator = null;
+    let waitingForSecondNumber = false;
+    let expressionText = "";
+
+    // -----------------------------------
+    // 3. GESTURE DETECTION VARIABLES
+    // -----------------------------------
+
+    let previousCandidate = "";
+    let stableFrames = 0;
+    let releaseFrames = 0;
+    let gestureLocked = false;
+
+    
+    // -----------------------------------
+    // 4. HTML ELEMENTS
+    // -----------------------------------
+
+    const resultDisplay = document.getElementById("result");
+    const expressionDisplay = document.getElementById("expression");
+    const statusDisplay = document.getElementById("status");
+    const detectedDisplay = document.getElementById("detected");
+    const labelContainer = document.getElementById("label-container");
+
+    // -----------------------------------
+    // 5. GESTURE MAPPING
+    // -----------------------------------
+
+    const gestureMap = {
+        "0": "0",
+        "class 0": "0",
+
+        "1": "1",
+        "class 1": "1",
+
+        "2": "2",
+        "class 2": "2",
+
+        "3": "3",
+        "class 3": "3",
+
+        "4": "4",
+        "class 4": "4",
+
+        "5": "5",
+        "class 5": "5",
+
+        "6": "6",
+        "class 6": "6",
+
+        "7": "7",
+        "class 7": "7",
+
+        "8": "8",
+        "class 8": "8",
+
+        "9": "9",
+        "class 9": "9",
+        "nine": "9",
+        "class nine": "9",
+
+        "+": "+",
+        "plus": "+",
+        "class plus": "+",
+
+        "-": "-",
+        "minus": "-",
+        "class minus": "-",
+
+        "×": "*",
+        "*": "*",
+        "multiply": "*",
+        "class multiply": "*",
+
+        "=": "=",
+        "equal": "=",
+        "equals": "=",
+        "class equal": "="
+    };
+
+    function getGesture(className) {
+        const name = className.toLowerCase().trim();
+        return gestureMap[name] ?? null;
+    }
+
+    // -----------------------------------
+    // 6. START CAMERA AND LOAD MODEL
+    // -----------------------------------
+
+    async function init() {
+
+        if (isRunning || isStarting) return;
+
+        isStarting = true;
+        document.getElementById("start-btn").disabled = true;
+
+        try {
+
+            statusDisplay.innerText = "Loading model...";
+
+            const modelURL = URL + "model.json";
+            const metadataURL = URL + "metadata.json";
+
+            model = await tmImage.load(modelURL, metadataURL);
+
+            maxPredictions = model.getTotalClasses();
+
+            webcam = new tmImage.Webcam(300, 300, true);
+
+            await webcam.setup();
+            await webcam.play();
+
+            document.getElementById("webcam-container")
+                .appendChild(webcam.canvas);
+
+            labelContainer.innerHTML = "";
+
+            for (let i = 0; i < maxPredictions; i++) {
+
+                const row = document.createElement("div");
+                row.className = "prediction-row";
+
+                const name = document.createElement("span");
+                const probability = document.createElement("span");
+
+                row.appendChild(name);
+                row.appendChild(probability);
+
+                labelContainer.appendChild(row);
+            }
+
+            isRunning = true;
+            statusDisplay.innerText = "Camera started! Show a gesture.";
+
+            window.requestAnimationFrame(loop);
+
+        } catch (error) {
+
+            console.error(error);
+
+            statusDisplay.innerText =
+                "Unable to start camera or load model. Check permissions and connection.";
+
+            document.getElementById("start-btn").disabled = false;
+
+        } finally {
+            isStarting = false;
+        }
+    }
+
+    // -----------------------------------
+    // 7. CONTINUOUS WEBCAM LOOP
+    // -----------------------------------
+
+    async function loop() {
+
+        if (!isRunning) return;
+
+        webcam.update();
+
+        try {
+            await predict();
+        } catch (error) {
+            console.error("Prediction error:", error);
+        }
+
+        if (isRunning) {
+            window.requestAnimationFrame(loop);
+        }
+    }
+
+    // -----------------------------------
+    // 8. GESTURE PREDICTION
+    // -----------------------------------
+
+    async function predict() {
+
+    const predictions = await model.predict(webcam.canvas);
+
+    predictions.sort((a, b) =>
+        b.probability - a.probability
+    );
+
+    predictions.forEach((prediction, index) => {
+        const row = labelContainer.children[index];
+
+        row.children[0].innerText = prediction.className;
+        row.children[1].innerText =
+            (prediction.probability * 100).toFixed(1) + "%";
+    });
+
+    const best = predictions[0];
+    const gesture = getGesture(best.className);
+
+    detectedDisplay.innerText =
+        "Detected Gesture: " +
+        (gesture === "*" ? "×" : gesture ?? "Unknown") +
+        " (" + (best.probability * 100).toFixed(1) + "%)";
+
+    // Step 1: Detect whether the hand is removed
+    // or the prediction confidence is low.
+    if (
+        best.probability < CONFIDENCE_THRESHOLD ||
+        gesture === null
+    ) {
+
+        releaseFrames++;
+        stableFrames = 0;
+        previousCandidate = "";
+
+        // Unlock only after 12 consecutive low-confidence frames.
+        if (releaseFrames >= REQUIRED_RELEASE_FRAMES) {
+
+            gestureLocked = false;
+
+            statusDisplay.innerText =
+                "Ready! Show your next gesture.";
+        }
+
+        return;
+    }
+
+    releaseFrames = 0;
+
+    // Step 2: Do not register while locked.
+    if (gestureLocked) {
+        statusDisplay.innerText =
+            "Gesture already registered. Remove your hand briefly.";
+        return;
+    }
+
+    // Step 3: Check whether the gesture remains stable.
+    if (gesture === previousCandidate) {
+        stableFrames++;
+    } else {
+        previousCandidate = gesture;
+        stableFrames = 1;
+    }
+
+    // Step 4: Register only after 5 stable frames.
+    if (stableFrames >= REQUIRED_STABLE_FRAMES) {
+
+        processGesture(gesture);
+
+        gestureLocked = true;
+        stableFrames = 0;
+
+        statusDisplay.innerText =
+            "Gesture registered! Remove your hand to continue.";
+    }
+
+    }
+
+    // -----------------------------------
+    // 9. PROCESS RECOGNISED GESTURE
+    // -----------------------------------
+
+    function processGesture(gesture) {
+
+        if (!isNaN(Number(gesture))) {
+
+            enterDigit(gesture);
+
+        } else if (["+", "-", "*"].includes(gesture)) {
+
+            chooseOperator(gesture);
+
+        } else if (gesture === "=") {
+
+            calculate();
+        }
+    }
+
+    // -----------------------------------
+    // 10. ENTER NUMBER
+    // -----------------------------------
+
+    function enterDigit(digit) {
+
+        if (waitingForSecondNumber) {
+
+            currentInput = digit;
+            waitingForSecondNumber = false;
+
+        } else {
+
+            if (currentInput === "0") {
+                currentInput = digit;
+            } else if (currentInput.length < 12) {
+                currentInput += digit;
+            }
+        }
+
+        updateDisplay();
+    }
+
+    // -----------------------------------
+    // 11. SELECT OPERATOR
+    // -----------------------------------
+
+    function chooseOperator(selectedOperator) {
+
+        if (currentInput === "Error") return;
+
+        if (operator !== null && !waitingForSecondNumber) {
+            calculate();
+        }
+
+        firstNumber = Number(currentInput);
+        operator = selectedOperator;
+
+        waitingForSecondNumber = true;
+
+        expressionText =
+            firstNumber + " " + selectedOperator;
+
+        expressionDisplay.innerText = expressionText;
+        updateDisplay();
+    }
+
+    // -----------------------------------
+    // 12. CALCULATE RESULT
+    // -----------------------------------
+
+    function calculate() {
+
+        if (
+            firstNumber === null ||
+            operator === null ||
+            waitingForSecondNumber ||
+            currentInput === "Error"
+        ) {
+            return;
+        }
+
+        const secondNumber = Number(currentInput);
+
+        let answer;
+
+        switch (operator) {
+
+            case "+":
+                answer = firstNumber + secondNumber;
+                break;
+
+            case "-":
+                answer = firstNumber - secondNumber;
+                break;
+
+            case "*":
+                answer = firstNumber * secondNumber;
+                break;
+
+            default:
+                return;
+        }
+
+        expressionDisplay.innerText =
+            firstNumber + " " +
+            operator + " " +
+            secondNumber + " =";
+
+        if (!Number.isFinite(answer)) {
+            currentInput = "Error";
+        } else {
+            currentInput = String(
+                Number(answer.toFixed(8))
+            );
+        }
+
+        firstNumber = null;
+        operator = null;
+        waitingForSecondNumber = true;
+
+        updateDisplay();
+    }
+
+    // -----------------------------------
+    // 13. UPDATE DISPLAY
+    // -----------------------------------
+
+    function updateDisplay() {
+        resultDisplay.innerText = currentInput;
+    }
+
+    // -----------------------------------
+    // 14. CLEAR CALCULATOR
+    // -----------------------------------
+
+    function clearCalculator() {
+
+        currentInput = "0";
+        firstNumber = null;
+        operator = null;
+
+        waitingForSecondNumber = false;
+        expressionText = "";
+
+        expressionDisplay.innerText = "";
+
+        updateDisplay();
+
+        statusDisplay.innerText = "Current calculation cleared.";
+    }
+
+    // -----------------------------------
+    // 15. RESET EVERYTHING
+    // -----------------------------------
+
+    function resetCalculator() {
+
+    clearCalculator();
+
+    previousCandidate = "";
+    stableFrames = 0;
+    releaseFrames = 0;
+    gestureLocked = false;
+
+    detectedDisplay.innerText = "Detected Gesture: None";
+
+    statusDisplay.innerText =
+        "Reset complete! Ready for new gestures.";
+}
+
+</script>
+
+</body>
+</html>
