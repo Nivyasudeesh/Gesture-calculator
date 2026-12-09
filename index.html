@@ -1,652 +1,286 @@
-
 <!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Gesture Detection Calculator</title>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@1.3.1/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@0.8/dist/teachablemachine-image.min.js"></script>
+<script async src="https://docs.opencv.org/4.10.0/opencv.js" onload="cvLoaded()"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;padding:30px 15px;font-family:Arial,sans-serif;background:#eef2ff;color:#1e293b;text-align:center}
+.container{max-width:800px;margin:auto;background:#fff;padding:25px;border-radius:18px;box-shadow:0 8px 25px rgba(0,0,0,.08)}
+h1{color:#3730a3;margin-bottom:8px}.subtitle{color:#64748b;margin-bottom:20px}
+.display-box{background:#1e293b;color:#fff;padding:20px;border-radius:12px;margin:20px 0;text-align:right;overflow-wrap:anywhere}
+#expression{color:#cbd5e1;font-size:18px;min-height:25px}#result{font-size:38px;font-weight:bold;min-height:48px}
+.controls{display:flex;justify-content:center;flex-wrap:wrap;gap:10px;margin:15px 0}
+button{border:none;border-radius:8px;padding:10px 18px;font-size:15px;font-weight:bold;cursor:pointer;background:#4f46e5;color:#fff}
+button:hover{opacity:.85}.clear-btn{background:#eab308;color:#1e293b}.reset-btn{background:#dc2626}.op{background:#0f766e}
+#webcam-container canvas{width:300px;max-width:100%;border-radius:12px;border:3px solid #c7d2fe}
+#status{margin:12px 0;font-weight:bold;color:#4f46e5}#detected{font-size:18px;font-weight:bold}
+.prediction-row{display:flex;justify-content:space-between;padding:7px;margin:5px 0;background:#f1f5f9;border-radius:5px;text-align:left}
+.panel{margin-top:22px;padding:15px;background:#eef2ff;border-radius:10px;text-align:left;line-height:1.6}
+.stages{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;text-align:center;font-size:13px}
+.stages canvas{width:100%;background:#000;border-radius:8px}
+.sl{display:flex;align-items:center;gap:8px;font-size:13px}.sl input{flex:1}
+.mode label{margin:0 10px;font-weight:bold}
+</style></head>
+<body><div class="container">
+<h1>Gesture Detection Calculator</h1>
+<p class="subtitle">Two recognition modes: a trained ML model, and a classical image-processing pipeline</p>
+<div class="display-box"><div id="expression"></div><div id="result">0</div></div>
 
-    <title>Gesture Detection Calculator</title>
+<div class="mode">
+  <label><input type="radio" name="mode" value="ml" checked onchange="setMode(this.value)"> ML (Teachable Machine)</label>
+  <label><input type="radio" name="mode" value="classical" onchange="setMode(this.value)"> Classical (image processing)</label>
+</div>
+<div class="controls">
+  <button id="start-btn" onclick="init()">Start Camera</button>
+  <button class="clear-btn" onclick="clearCalculator()">Clear</button>
+  <button class="reset-btn" onclick="resetCalculator()">Reset</button>
+</div>
+<div class="controls" id="op-buttons" style="display:none">
+  <button class="op" onclick="processGesture('+')">+</button><button class="op" onclick="processGesture('-')">−</button>
+  <button class="op" onclick="processGesture('*')">×</button><button class="op" onclick="processGesture('=')">=</button>
+</div>
+<p id="status">Click Start Camera to begin.</p>
+<p id="detected">Detected Gesture: None</p>
+<div id="webcam-container"></div>
+<div id="label-container" style="margin-top:15px"></div>
 
-    <!-- TensorFlow.js -->
-    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@latest/dist/tf.min.js"></script>
+<div class="panel" id="classical-panel" style="display:none">
+  <h3>Classical pipeline (fingers 0–5)</h3>
+  <p style="font-size:13px">Place your hand inside the <b style="color:#16a34a">green box</b> (face and skin-coloured objects outside it), against a plain background. Operators use the on-screen buttons in this mode.</p>
+  <div class="stages">
+    <div><canvas id="st0"></canvas>1. Region of interest</div>
+    <div><canvas id="st1"></canvas>2. Skin mask (YCrCb threshold)</div>
+    <div><canvas id="st2"></canvas>3. Morphology (open + close)</div>
+    <div><canvas id="st3"></canvas>4. Contour, hull, defects</div>
+  </div>
+  <div id="sliders" style="margin-top:12px"></div>
+  <p style="font-size:12px;color:#64748b">Finger count = convexity defects with angle &lt; 90° and depth above the threshold, plus 1. With no defects, 0 vs 1 is decided by the bounding-box aspect ratio (a heuristic).</p>
+</div>
 
-    <!-- Teachable Machine Image Library -->
-    <script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@latest/dist/teachablemachine-image.min.js"></script>
+<div class="panel">
+  <h3>Accuracy test</h3>
+  <p style="font-size:13px">Hold a gesture, choose the true digit, press Record. Repeat in different lighting, then compare the modes.</p>
+  Actual digit: <select id="actual"></select> <button onclick="recordTest()">Record</button>
+  <div id="eval" style="margin-top:8px"></div>
+</div>
 
-    <style>
-        * {
-            box-sizing: border-box;
-        }
-
-        body {
-            margin: 0;
-            padding: 30px 15px;
-            font-family: Arial, sans-serif;
-            background: #eef2ff;
-            color: #1e293b;
-            text-align: center;
-        }
-
-        .container {
-            max-width: 750px;
-            margin: auto;
-            background: white;
-            padding: 25px;
-            border-radius: 18px;
-            box-shadow: 0 8px 25px rgba(0,0,0,0.08);
-        }
-
-        h1 {
-            color: #3730a3;
-            margin-bottom: 8px;
-        }
-
-        .subtitle {
-            color: #64748b;
-            margin-bottom: 25px;
-        }
-
-        .display-box {
-            background: #1e293b;
-            color: white;
-            padding: 20px;
-            border-radius: 12px;
-            margin: 20px 0;
-            text-align: right;
-            overflow-wrap: anywhere;
-        }
-
-        #expression {
-            color: #cbd5e1;
-            font-size: 18px;
-            min-height: 25px;
-        }
-
-        #result {
-            font-size: 38px;
-            font-weight: bold;
-            min-height: 48px;
-        }
-
-        .controls {
-            display: flex;
-            justify-content: center;
-            flex-wrap: wrap;
-            gap: 10px;
-            margin: 20px 0;
-        }
-
-        button {
-            border: none;
-            border-radius: 8px;
-            padding: 12px 22px;
-            font-size: 15px;
-            font-weight: bold;
-            cursor: pointer;
-            background: #4f46e5;
-            color: white;
-        }
-
-        button:hover {
-            opacity: 0.85;
-        }
-
-        .clear-btn {
-            background: #eab308;
-            color: #1e293b;
-        }
-
-        .reset-btn {
-            background: #dc2626;
-        }
-
-        .camera-section {
-            margin-top: 25px;
-        }
-
-        #webcam-container canvas {
-            width: 300px;
-            max-width: 100%;
-            border-radius: 12px;
-            border: 3px solid #c7d2fe;
-        }
-
-        #status {
-            margin: 15px 0;
-            font-weight: bold;
-            color: #4f46e5;
-        }
-
-        #detected {
-            font-size: 18px;
-            font-weight: bold;
-        }
-
-        #label-container {
-            margin-top: 20px;
-            text-align: left;
-        }
-
-        .prediction-row {
-            display: flex;
-            justify-content: space-between;
-            padding: 7px;
-            margin: 5px 0;
-            background: #f1f5f9;
-            border-radius: 5px;
-        }
-
-        .instructions {
-            margin-top: 25px;
-            padding: 15px;
-            background: #eef2ff;
-            border-radius: 10px;
-            text-align: left;
-            line-height: 1.7;
-        }
-    </style>
-</head>
-
-<body>
-
-<div class="container">
-
-    <h1>Gesture Detection Calculator</h1>
-    <p class="subtitle">
-        Perform hand gestures to calculate in real time
-    </p>
-
-    <!-- Calculator display -->
-    <div class="display-box">
-        <div id="expression"></div>
-        <div id="result">0</div>
-    </div>
-
-    <!-- Buttons -->
-    <div class="controls">
-        <button id="start-btn" onclick="init()">Start Camera</button>
-        <button class="clear-btn" onclick="clearCalculator()">Clear</button>
-        <button class="reset-btn" onclick="resetCalculator()">Reset</button>
-    </div>
-
-    <!-- Recognition status -->
-    <p id="status">Click Start Camera to begin.</p>
-    <p id="detected">Detected Gesture: None</p>
-
-    <!-- Webcam -->
-    <div class="camera-section">
-        <h3>Live Camera</h3>
-        <div id="webcam-container"></div>
-    </div>
-
-    <!-- Model predictions -->
-    <div>
-        <h3>Gesture Predictions</h3>
-        <div id="label-container"></div>
-    </div>
-
-    <div class="instructions">
-        <h3>How to use</h3>
-        <p>1. Click Start Camera.</p>
-        <p>2. Show a number gesture.</p>
-        <p>3. Show an operator gesture (+, -, ×).</p>
-        <p>4. Show the second number.</p>
-        <p>5. Show the equals gesture (=) to calculate.</p>
-        <p>6. Briefly remove your hand from the camera before repeating the same gesture.</p>
-        <p>Use Clear to clear the current calculation and Reset to start over.</p>
-    </div>
-
+<div class="panel"><h3>How to use</h3>
+  <p>1. Start Camera. 2. Show a number, then an operator, then the second number, then "=". 3. Briefly remove your hand before repeating a gesture.</p></div>
 </div>
 
 <script>
-
-    // -----------------------------------
-    // 1. MODEL CONFIGURATION
-    // -----------------------------------
-
-    const URL = "https://teachablemachine.withgoogle.com/models/u_6vGoyyH/";
-
-    let model;
-    let webcam;
-    let maxPredictions;
-    let isRunning = false;
-    let isStarting = false;
-
-    const CONFIDENCE_THRESHOLD = 0.85;
-    const REQUIRED_STABLE_FRAMES = 5;
-    const REQUIRED_RELEASE_FRAMES = 12;
-
-    // -----------------------------------
-    // 2. CALCULATOR VARIABLES
-    // -----------------------------------
-
-    let currentInput = "0";
-    let firstNumber = null;
-    let operator = null;
-    let waitingForSecondNumber = false;
-    let expressionText = "";
-
-    // -----------------------------------
-    // 3. GESTURE DETECTION VARIABLES
-    // -----------------------------------
-
-    let previousCandidate = "";
-    let stableFrames = 0;
-    let releaseFrames = 0;
-    let gestureLocked = false;
-
-    
-    // -----------------------------------
-    // 4. HTML ELEMENTS
-    // -----------------------------------
-
-    const resultDisplay = document.getElementById("result");
-    const expressionDisplay = document.getElementById("expression");
-    const statusDisplay = document.getElementById("status");
-    const detectedDisplay = document.getElementById("detected");
-    const labelContainer = document.getElementById("label-container");
-
-    // -----------------------------------
-    // 5. GESTURE MAPPING
-    // -----------------------------------
-
-    const gestureMap = {
-        "0": "0",
-        "class 0": "0",
-
-        "1": "1",
-        "class 1": "1",
-
-        "2": "2",
-        "class 2": "2",
-
-        "3": "3",
-        "class 3": "3",
-
-        "4": "4",
-        "class 4": "4",
-
-        "5": "5",
-        "class 5": "5",
-
-        "6": "6",
-        "class 6": "6",
-
-        "7": "7",
-        "class 7": "7",
-
-        "8": "8",
-        "class 8": "8",
-
-        "9": "9",
-        "class 9": "9",
-        "nine": "9",
-        "class nine": "9",
-
-        "+": "+",
-        "plus": "+",
-        "class plus": "+",
-
-        "-": "-",
-        "minus": "-",
-        "class minus": "-",
-
-        "×": "*",
-        "*": "*",
-        "multiply": "*",
-        "class multiply": "*",
-
-        "=": "=",
-        "equal": "=",
-        "equals": "=",
-        "class equal": "="
-    };
-
-    function getGesture(className) {
-        const name = className.toLowerCase().trim();
-        return gestureMap[name] ?? null;
-    }
-
-    // -----------------------------------
-    // 6. START CAMERA AND LOAD MODEL
-    // -----------------------------------
-
-    async function init() {
-
-        if (isRunning || isStarting) return;
-
-        isStarting = true;
-        document.getElementById("start-btn").disabled = true;
-
-        try {
-
-            statusDisplay.innerText = "Loading model...";
-
-            const modelURL = URL + "model.json";
-            const metadataURL = URL + "metadata.json";
-
-            model = await tmImage.load(modelURL, metadataURL);
-
-            maxPredictions = model.getTotalClasses();
-
-            webcam = new tmImage.Webcam(300, 300, true);
-
-            await webcam.setup();
-            await webcam.play();
-
-            document.getElementById("webcam-container")
-                .appendChild(webcam.canvas);
-
-            labelContainer.innerHTML = "";
-
-            for (let i = 0; i < maxPredictions; i++) {
-
-                const row = document.createElement("div");
-                row.className = "prediction-row";
-
-                const name = document.createElement("span");
-                const probability = document.createElement("span");
-
-                row.appendChild(name);
-                row.appendChild(probability);
-
-                labelContainer.appendChild(row);
-            }
-
-            isRunning = true;
-            statusDisplay.innerText = "Camera started! Show a gesture.";
-
-            window.requestAnimationFrame(loop);
-
-        } catch (error) {
-
-            console.error(error);
-
-            statusDisplay.innerText =
-                "Unable to start camera or load model. Check permissions and connection.";
-
-            document.getElementById("start-btn").disabled = false;
-
-        } finally {
-            isStarting = false;
-        }
-    }
-
-    // -----------------------------------
-    // 7. CONTINUOUS WEBCAM LOOP
-    // -----------------------------------
-
-    async function loop() {
-
-        if (!isRunning) return;
-
-        webcam.update();
-
-        try {
-            await predict();
-        } catch (error) {
-            console.error("Prediction error:", error);
-        }
-
-        if (isRunning) {
-            window.requestAnimationFrame(loop);
-        }
-    }
-
-    // -----------------------------------
-    // 8. GESTURE PREDICTION
-    // -----------------------------------
-
-    async function predict() {
-
-    const predictions = await model.predict(webcam.canvas);
-
-    predictions.sort((a, b) =>
-        b.probability - a.probability
-    );
-
-    predictions.forEach((prediction, index) => {
-        const row = labelContainer.children[index];
-
-        row.children[0].innerText = prediction.className;
-        row.children[1].innerText =
-            (prediction.probability * 100).toFixed(1) + "%";
-    });
-
-    const best = predictions[0];
-    const gesture = getGesture(best.className);
-
-    detectedDisplay.innerText =
-        "Detected Gesture: " +
-        (gesture === "*" ? "×" : gesture ?? "Unknown") +
-        " (" + (best.probability * 100).toFixed(1) + "%)";
-
-    // Step 1: Detect whether the hand is removed
-    // or the prediction confidence is low.
-    if (
-        best.probability < CONFIDENCE_THRESHOLD ||
-        gesture === null
-    ) {
-
-        releaseFrames++;
-        stableFrames = 0;
-        previousCandidate = "";
-
-        // Unlock only after 12 consecutive low-confidence frames.
-        if (releaseFrames >= REQUIRED_RELEASE_FRAMES) {
-
-            gestureLocked = false;
-
-            statusDisplay.innerText =
-                "Ready! Show your next gesture.";
-        }
-
-        return;
-    }
-
-    releaseFrames = 0;
-
-    // Step 2: Do not register while locked.
-    if (gestureLocked) {
-        statusDisplay.innerText =
-            "Gesture already registered. Remove your hand briefly.";
-        return;
-    }
-
-    // Step 3: Check whether the gesture remains stable.
-    if (gesture === previousCandidate) {
-        stableFrames++;
-    } else {
-        previousCandidate = gesture;
-        stableFrames = 1;
-    }
-
-    // Step 4: Register only after 5 stable frames.
-    if (stableFrames >= REQUIRED_STABLE_FRAMES) {
-
-        processGesture(gesture);
-
-        gestureLocked = true;
-        stableFrames = 0;
-
-        statusDisplay.innerText =
-            "Gesture registered! Remove your hand to continue.";
-    }
-
-    }
-
-    // -----------------------------------
-    // 9. PROCESS RECOGNISED GESTURE
-    // -----------------------------------
-
-    function processGesture(gesture) {
-
-        if (!isNaN(Number(gesture))) {
-
-            enterDigit(gesture);
-
-        } else if (["+", "-", "*"].includes(gesture)) {
-
-            chooseOperator(gesture);
-
-        } else if (gesture === "=") {
-
-            calculate();
-        }
-    }
-
-    // -----------------------------------
-    // 10. ENTER NUMBER
-    // -----------------------------------
-
-    function enterDigit(digit) {
-
-        if (waitingForSecondNumber) {
-
-            currentInput = digit;
-            waitingForSecondNumber = false;
-
-        } else {
-
-            if (currentInput === "0") {
-                currentInput = digit;
-            } else if (currentInput.length < 12) {
-                currentInput += digit;
-            }
-        }
-
-        updateDisplay();
-    }
-
-    // -----------------------------------
-    // 11. SELECT OPERATOR
-    // -----------------------------------
-
-    function chooseOperator(selectedOperator) {
-
-        if (currentInput === "Error") return;
-
-        if (operator !== null && !waitingForSecondNumber) {
-            calculate();
-        }
-
-        firstNumber = Number(currentInput);
-        operator = selectedOperator;
-
-        waitingForSecondNumber = true;
-
-        expressionText =
-            firstNumber + " " + selectedOperator;
-
-        expressionDisplay.innerText = expressionText;
-        updateDisplay();
-    }
-
-    // -----------------------------------
-    // 12. CALCULATE RESULT
-    // -----------------------------------
-
-    function calculate() {
-
-        if (
-            firstNumber === null ||
-            operator === null ||
-            waitingForSecondNumber ||
-            currentInput === "Error"
-        ) {
-            return;
-        }
-
-        const secondNumber = Number(currentInput);
-
-        let answer;
-
-        switch (operator) {
-
-            case "+":
-                answer = firstNumber + secondNumber;
-                break;
-
-            case "-":
-                answer = firstNumber - secondNumber;
-                break;
-
-            case "*":
-                answer = firstNumber * secondNumber;
-                break;
-
-            default:
-                return;
-        }
-
-        expressionDisplay.innerText =
-            firstNumber + " " +
-            operator + " " +
-            secondNumber + " =";
-
-        if (!Number.isFinite(answer)) {
-            currentInput = "Error";
-        } else {
-            currentInput = String(
-                Number(answer.toFixed(8))
-            );
-        }
-
-        firstNumber = null;
-        operator = null;
-        waitingForSecondNumber = true;
-
-        updateDisplay();
-    }
-
-    // -----------------------------------
-    // 13. UPDATE DISPLAY
-    // -----------------------------------
-
-    function updateDisplay() {
-        resultDisplay.innerText = currentInput;
-    }
-
-    // -----------------------------------
-    // 14. CLEAR CALCULATOR
-    // -----------------------------------
-
-    function clearCalculator() {
-
-        currentInput = "0";
-        firstNumber = null;
-        operator = null;
-
-        waitingForSecondNumber = false;
-        expressionText = "";
-
-        expressionDisplay.innerText = "";
-
-        updateDisplay();
-
-        statusDisplay.innerText = "Current calculation cleared.";
-    }
-
-    // -----------------------------------
-    // 15. RESET EVERYTHING
-    // -----------------------------------
-
-    function resetCalculator() {
-
-    clearCalculator();
-
-    previousCandidate = "";
-    stableFrames = 0;
-    releaseFrames = 0;
-    gestureLocked = false;
-
-    detectedDisplay.innerText = "Detected Gesture: None";
-
-    statusDisplay.innerText =
-        "Reset complete! Ready for new gestures.";
+// ---------- configuration ----------
+const MODEL_URL = "https://teachablemachine.withgoogle.com/models/u_6vGoyyH/";
+const CONFIDENCE_THRESHOLD = 0.85, REQUIRED_STABLE_FRAMES = 5, REQUIRED_RELEASE_FRAMES = 12;
+const ROI = { x: 150, y: 40, w: 140, h: 220 };           // hand box on the 300x300 frame
+const P = { crMin: 135, crMax: 180, cbMin: 85, cbMax: 135, depth: 12 };
+const MIN_HAND_AREA = 3000;
+
+let model, webcam, maxPredictions, isRunning = false, isStarting = false;
+let mode = "ml", C = null, cvReady = false, lastGesture = null;
+let currentInput = "0", firstNumber = null, operator = null, waitingForSecondNumber = false;
+let previousCandidate = "", stableFrames = 0, releaseFrames = 0, gestureLocked = false;
+
+const $ = id => document.getElementById(id);
+const resultDisplay = $("result"), expressionDisplay = $("expression"), statusDisplay = $("status"),
+      detectedDisplay = $("detected"), labelContainer = $("label-container");
+
+// ---------- UI setup ----------
+for (let i = 0; i <= 5; i++) $("actual").add(new Option(i, i));
+[["crMin","Cr min",0,255],["crMax","Cr max",0,255],["cbMin","Cb min",0,255],["cbMax","Cb max",0,255],["depth","Defect depth (px)",1,60]]
+ .forEach(([k, label, mn, mx]) => {
+   const d = document.createElement("div"); d.className = "sl";
+   d.innerHTML = `<span style="width:130px">${label}</span><input type="range" min="${mn}" max="${mx}" value="${P[k]}"><b>${P[k]}</b>`;
+   d.querySelector("input").oninput = e => { P[k] = +e.target.value; d.querySelector("b").innerText = P[k]; };
+   $("sliders").appendChild(d);
+ });
+
+function setMode(m) {
+  mode = m; resetCalculator();
+  $("classical-panel").style.display = m === "classical" ? "block" : "none";
+  $("op-buttons").style.display = m === "classical" ? "flex" : "none";
+  labelContainer.style.display = m === "ml" ? "block" : "none";
 }
 
-</script>
+// ---------- OpenCV.js loading ----------
+async function cvLoaded() {
+  C = (cv instanceof Promise) ? await cv : cv;
+  if (!C.Mat) await new Promise(r => { C.onRuntimeInitialized = r; });
+  cvReady = true;
+}
 
-</body>
-</html>
+// ---------- start camera (+ ML model if available) ----------
+async function init() {
+  if (isRunning || isStarting) return;
+  isStarting = true; $("start-btn").disabled = true;
+  try {
+    statusDisplay.innerText = "Starting camera...";
+    webcam = new tmImage.Webcam(300, 300, true);
+    await webcam.setup(); await webcam.play();
+    $("webcam-container").appendChild(webcam.canvas);
+    try {
+      model = await tmImage.load(MODEL_URL + "model.json", MODEL_URL + "metadata.json");
+      maxPredictions = model.getTotalClasses();
+      labelContainer.innerHTML = "";
+      for (let i = 0; i < maxPredictions; i++) {
+        const row = document.createElement("div"); row.className = "prediction-row";
+        row.append(document.createElement("span"), document.createElement("span")); labelContainer.appendChild(row);
+      }
+    } catch (e) { console.error(e); model = null; statusDisplay.innerText = "ML model could not load; classical mode still works."; }
+    isRunning = true;
+    if (model) statusDisplay.innerText = "Camera started! Show a gesture.";
+    requestAnimationFrame(loop);
+  } catch (e) {
+    console.error(e); statusDisplay.innerText = "Unable to start camera. Check permissions.";
+    $("start-btn").disabled = false;
+  } finally { isStarting = false; }
+}
+
+async function loop() {
+  if (!isRunning) return;
+  webcam.update();
+  try {
+    if (mode === "classical") { if (cvReady) classical(); else statusDisplay.innerText = "Loading OpenCV.js..."; }
+    else if (model) await predict();
+  } catch (e) { console.error("Frame error:", e); }
+  requestAnimationFrame(loop);
+}
+
+// ---------- ML mode ----------
+function getGesture(name) {
+  const n = name.toLowerCase().replace("class", "").trim();
+  if (/^\d$/.test(n)) return n;
+  return ({ nine: "9", plus: "+", "+": "+", minus: "-", "-": "-", multiply: "*", "×": "*", "*": "*", equal: "=", equals: "=", "=": "=" })[n] ?? null;
+}
+
+async function predict() {
+  const preds = await model.predict(webcam.canvas);
+  preds.sort((a, b) => b.probability - a.probability);
+  preds.forEach((p, i) => { const r = labelContainer.children[i]; r.children[0].innerText = p.className; r.children[1].innerText = (p.probability * 100).toFixed(1) + "%"; });
+  const best = preds[0];
+  handleCandidate(getGesture(best.className), best.probability);
+}
+
+// ---------- classical mode: image-processing pipeline ----------
+function classical() {
+  const mats = [], keep = m => (mats.push(m), m);
+  const src = keep(C.imread(webcam.canvas));
+  const g = webcam.canvas.getContext("2d");
+  g.strokeStyle = "#22c55e"; g.lineWidth = 3; g.strokeRect(ROI.x, ROI.y, ROI.w, ROI.h);
+  let gesture = null;
+  try {
+    const roi = keep(src.roi(new C.Rect(ROI.x, ROI.y, ROI.w, ROI.h)));
+    // 1. noise removal
+    const blur = keep(new C.Mat()); C.GaussianBlur(roi, blur, new C.Size(5, 5), 0);
+    // 2. colour-space conversion + skin thresholding
+    const rgb = keep(new C.Mat()); C.cvtColor(blur, rgb, C.COLOR_RGBA2RGB);
+    const ycc = keep(new C.Mat()); C.cvtColor(rgb, ycc, C.COLOR_RGB2YCrCb);
+    const lo = keep(new C.Mat(ycc.rows, ycc.cols, ycc.type(), [0, P.crMin, P.cbMin, 0]));
+    const hi = keep(new C.Mat(ycc.rows, ycc.cols, ycc.type(), [255, P.crMax, P.cbMax, 255]));
+    const mask = keep(new C.Mat()); C.inRange(ycc, lo, hi, mask);
+    // 3. morphology: opening removes specks, closing fills holes
+    const k = keep(C.getStructuringElement(C.MORPH_ELLIPSE, new C.Size(5, 5)));
+    const clean = keep(new C.Mat());
+    C.morphologyEx(mask, clean, C.MORPH_OPEN, k); C.morphologyEx(clean, clean, C.MORPH_CLOSE, k);
+    // 4. largest contour
+    const work = keep(clean.clone()), cs = keep(new C.MatVector()), hier = keep(new C.Mat());
+    C.findContours(work, cs, hier, C.RETR_EXTERNAL, C.CHAIN_APPROX_SIMPLE);
+    let best = null, area = 0;
+    for (let i = 0; i < cs.size(); i++) {
+      const c = cs.get(i), a = C.contourArea(c);
+      if (a > area) { if (best) best.delete(); best = c; area = a; } else c.delete();
+    }
+    const vis = keep(roi.clone());
+    if (best && area > MIN_HAND_AREA) {
+      keep(best);
+      // 5. convex hull + convexity defects -> finger count
+      const hull = keep(new C.Mat()); C.convexHull(best, hull, false, false);
+      const def = keep(new C.Mat()); C.convexityDefects(best, hull, def);
+      const pt = i => [best.data32S[i * 2], best.data32S[i * 2 + 1]];
+      let gaps = 0;
+      for (let i = 0; i < def.rows; i++) {
+        const [s, e, f, d] = [def.data32S[i * 4], def.data32S[i * 4 + 1], def.data32S[i * 4 + 2], def.data32S[i * 4 + 3]];
+        const S = pt(s), E = pt(e), F = pt(f), depth = d / 256;
+        const a = Math.hypot(S[0] - F[0], S[1] - F[1]), b = Math.hypot(E[0] - F[0], E[1] - F[1]), c = Math.hypot(S[0] - E[0], S[1] - E[1]);
+        const angle = Math.acos((a * a + b * b - c * c) / (2 * a * b)) * 180 / Math.PI;
+        if (angle < 90 && depth > P.depth) { gaps++; C.circle(vis, new C.Point(F[0], F[1]), 4, new C.Scalar(255, 0, 0, 255), -1); }
+      }
+      const mv = keep(new C.MatVector()); mv.push_back(best);
+      C.drawContours(vis, mv, 0, new C.Scalar(0, 255, 0, 255), 2);
+      for (let i = 0; i < hull.rows; i++) { const p = pt(hull.data32S[i]); C.circle(vis, new C.Point(p[0], p[1]), 3, new C.Scalar(0, 120, 255, 255), -1); }
+      const r = C.boundingRect(best);
+      const fingers = gaps > 0 ? Math.min(gaps + 1, 5) : (r.height / r.width > 1.4 ? 1 : 0);
+      gesture = String(fingers);
+      C.putText(vis, gesture, new C.Point(5, 30), C.FONT_HERSHEY_SIMPLEX, 1, new C.Scalar(255, 255, 0, 255), 2);
+    }
+    C.imshow("st0", roi); C.imshow("st1", mask); C.imshow("st2", clean); C.imshow("st3", vis);
+  } finally { mats.forEach(m => { try { m.delete(); } catch (e) {} }); }
+  handleCandidate(gesture, 1);
+}
+
+// ---------- shared debouncing (stable frames + release lock) ----------
+function handleCandidate(gesture, prob) {
+  lastGesture = gesture;
+  detectedDisplay.innerText = "Detected Gesture: " + (gesture === "*" ? "×" : gesture ?? "None/Unknown") + " (" + (prob * 100).toFixed(1) + "%)";
+  if (prob < CONFIDENCE_THRESHOLD || gesture === null) {
+    releaseFrames++; stableFrames = 0; previousCandidate = "";
+    if (releaseFrames >= REQUIRED_RELEASE_FRAMES) { gestureLocked = false; statusDisplay.innerText = "Ready! Show your next gesture."; }
+    return;
+  }
+  releaseFrames = 0;
+  if (gestureLocked) { statusDisplay.innerText = "Gesture already registered. Remove your hand briefly."; return; }
+  if (gesture === previousCandidate) stableFrames++; else { previousCandidate = gesture; stableFrames = 1; }
+  if (stableFrames >= REQUIRED_STABLE_FRAMES) {
+    processGesture(gesture); gestureLocked = true; stableFrames = 0;
+    statusDisplay.innerText = "Gesture registered! Remove your hand to continue.";
+  }
+}
+
+// ---------- calculator logic ----------
+function processGesture(g) {
+  if (/^\d$/.test(g)) enterDigit(g);
+  else if (["+", "-", "*"].includes(g)) chooseOperator(g);
+  else if (g === "=") calculate();
+}
+function enterDigit(d) {
+  if (waitingForSecondNumber) { currentInput = d; waitingForSecondNumber = false; }
+  else if (currentInput === "0") currentInput = d;
+  else if (currentInput.length < 12) currentInput += d;
+  resultDisplay.innerText = currentInput;
+}
+function chooseOperator(op) {
+  if (currentInput === "Error") return;
+  if (operator !== null && !waitingForSecondNumber) calculate();
+  firstNumber = Number(currentInput); operator = op; waitingForSecondNumber = true;
+  expressionDisplay.innerText = firstNumber + " " + (op === "*" ? "×" : op);
+}
+function calculate() {
+  if (firstNumber === null || operator === null || waitingForSecondNumber || currentInput === "Error") return;
+  const b = Number(currentInput);
+  const ans = operator === "+" ? firstNumber + b : operator === "-" ? firstNumber - b : firstNumber * b;
+  expressionDisplay.innerText = firstNumber + " " + (operator === "*" ? "×" : operator) + " " + b + " =";
+  currentInput = Number.isFinite(ans) ? String(Number(ans.toFixed(8))) : "Error";
+  firstNumber = null; operator = null; waitingForSecondNumber = true;
+  resultDisplay.innerText = currentInput;
+}
+function clearCalculator() {
+  currentInput = "0"; firstNumber = null; operator = null; waitingForSecondNumber = false;
+  expressionDisplay.innerText = ""; resultDisplay.innerText = "0"; statusDisplay.innerText = "Current calculation cleared.";
+}
+function resetCalculator() {
+  clearCalculator(); previousCandidate = ""; stableFrames = 0; releaseFrames = 0; gestureLocked = false;
+  detectedDisplay.innerText = "Detected Gesture: None"; statusDisplay.innerText = "Reset complete! Ready for new gestures.";
+}
+
+// ---------- accuracy test ----------
+const evalLog = { ml: [0, 0], classical: [0, 0] };
+function recordTest() {
+  const ok = lastGesture === $("actual").value;
+  evalLog[mode][1]++; if (ok) evalLog[mode][0]++;
+  const row = (n, [c, t]) => `${n}: ${c}/${t} correct (${t ? (100 * c / t).toFixed(0) : 0}%)`;
+  $("eval").innerHTML = row("ML", evalLog.ml) + "<br>" + row("Classical", evalLog.classical) +
+    `<br><small>Last test: predicted ${lastGesture ?? "nothing"}, actual ${$("actual").value}${ok ? " ✓" : " ✗"}</small>`;
+}
+setMode("ml");
+</script></body></html>
