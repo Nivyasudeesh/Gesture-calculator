@@ -192,8 +192,9 @@ function classical() {
       if (a > area) { if (best) best.delete(); best = c; area = a; } else c.delete();
     }
     const vis = keep(roi.clone());
+    if (best) keep(best); 
     if (best && area > MIN_HAND_AREA) {
-      keep(best);
+      //keep(best);
       // 5. convex hull + convexity defects -> finger count
       const hull = keep(new C.Mat()); C.convexHull(best, hull, false, false);
       const def = keep(new C.Mat()); C.convexityDefects(best, hull, def);
